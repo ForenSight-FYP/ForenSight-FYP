@@ -10,8 +10,8 @@ licence-restricted; `.gitignore` already blocks common media formats).
 | Celeb-DF v2 | Video cross-dataset test | Request form linked from github.com/yuezunli/celeb-deepfakeforensics | Not requested |
 | ASVspoof 2019 LA | Audio train/dev/eval | **Eval:** notebook 2a, from Hugging Face (SpeechAntiSpoofingBenchmarks/ASVspoof2019_LA: official eval audio + CM protocol, ODC-By). **Train/dev:** notebook 2c, the full LA.zip (7.6 GB, MD5 30c98f11d8b2bc21f2c257bfd78bb5c5) from the organisers' Zenodo record 6906306 (DOI 10.7488/ds/2555, ODC-By). Edinburgh DataShare (handle 10283/3336) returns 403 to Colab. | Automated |
 | ASVspoof 2021 DF | Audio cross-test | Automated in notebook section 2d: keys from asvspoof.org (DF-keys-full.tar.gz) + eval audio from Zenodo record 4835108 (4 parts, ~8.6 GB each, 34.5 GB total). By default only part00 is used; results are reported as a part00 subset. | Automated (part00) |
-| FakeAVCeleb | Audio-visual + fusion | Request form linked from github.com/DASH-Lab/FakeAVCeleb | Not requested |
-| LAV-DF | Audio-visual backup | Accept terms on Hugging Face (ControlNet/LAV-DF) | Not requested |
+| FakeAVCeleb | (dropped) | Requested; the owners never replied, so LAV-DF replaced it (Dec 2026) | Dropped |
+| LAV-DF | Audio-visual: fusion (dev), SyncNet real-only fit (train), final test | Accept the terms on Hugging Face (ControlNet/LAV-DF), put a Read token in Colab Secrets as `HF_TOKEN`, run notebook 5a. Only a balanced subset (about 4,200 clips) is kept in Drive at `datasets/lavdf_subset/`; the 25.6 GB tar stays on the Colab disk. Everyone using it must agree to the terms (CC BY-NC). | Access granted 3 Dec; automated (5a) |
 
 ## Storage plan
 
