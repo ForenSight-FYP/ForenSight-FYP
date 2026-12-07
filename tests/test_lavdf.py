@@ -95,3 +95,30 @@ def test_prepare_and_restore(tmp_path, meta_last):
 def test_strip_root():
     assert lavdf._strip_root("LAV-DF/test/000001.mp4") == ("LAV-DF/", "test/000001.mp4")
     assert lavdf._strip_root("test/000001.mp4") == ("", "test/000001.mp4")
+
+
+def test_incomplete_drive_copy_is_caught(tmp_path):
+    _fake_lavdf_tar(tmp_path / "LAV-DF.tar")
+    lavdf.prepare(tmp_path / "LAV-DF.tar", tmp_path / "drive", tmp_path / "work",
+                  dev_per_category=2, test_per_category=3, train_real=4)
+    arc = tmp_path / "drive" / lavdf.ARCHIVE
+    assert lavdf.check_archive(arc) is None
+    good = arc.read_bytes()
+    # what a half-uploaded Drive file looks like: right size so far, then zeros (tar reads it as "end")
+    arc.write_bytes(good[: len(good) // 3] + b"\0" * (len(good) - len(good) // 3))
+    assert "checksum" in lavdf.check_archive(arc)
+    arc.write_bytes(good[: len(good) // 3])
+    assert "incomplete" in lavdf.check_archive(arc)
+    with pytest.raises(RuntimeError, match="Run 5a again"):
+        lavdf.restore(arc, tmp_path / "local")
+
+
+def test_restore_redoes_an_interrupted_restore(tmp_path):
+    _fake_lavdf_tar(tmp_path / "LAV-DF.tar")
+    lavdf.prepare(tmp_path / "LAV-DF.tar", tmp_path / "drive", tmp_path / "work",
+                  dev_per_category=2, test_per_category=3, train_real=4)
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / lavdf.MANIFEST).write_text((tmp_path / "drive" / lavdf.MANIFEST).read_text())  # manifest, no clips
+    items = lavdf.restore(tmp_path / "drive" / lavdf.ARCHIVE, local)
+    assert all((local / i.file).exists() for i in items)
