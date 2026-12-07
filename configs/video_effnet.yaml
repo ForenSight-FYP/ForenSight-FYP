@@ -1,7 +1,7 @@
 # Video module: EfficientNet-B4 on FaceForensics++ (c23) face crops.
 # Paths assume Google Drive mounted at /content/drive (see notebooks/colab_quickstart.ipynb).
 seed: 42
-output_dir: /content/drive/MyDrive/forensight/runs/video_effnet_b4
+output_dir: /content/drive/MyDrive/forensight/runs/video_effnet_b4_v2   # v1 (video_effnet_b4) was trained on Deepfakes fakes only, see docs/experiments.md
 
 data:
   ffpp_root: /content/drive/MyDrive/forensight/datasets/FaceForensics++
@@ -11,6 +11,7 @@ data:
   frames_archive_dir: /content/drive/MyDrive/forensight/datasets/ffpp_c23_faces   # one .tar per split, shared via Drive
   num_frames: 16              # frames sampled per video during preprocessing
   frames_per_video_train: 16  # cap per video so long videos do not dominate
+  frames_per_fake_video_train: 4  # 4 fake videos (one per FF++ method) per real one: 4 frames each keeps classes balanced
   image_size: 380             # native EfficientNet-B4 resolution
   face_scale: 1.3
 
