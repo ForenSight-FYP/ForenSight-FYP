@@ -66,11 +66,30 @@ def test_run_end_to_end(scores_dir, tmp_path):
     assert r["n"] == {"train_real": 80, "dev": 160, "test": 160}  # the 'error' line is skipped
     t = r["aggregator_choice_on_dev"]["video_table"]
     assert t["max"]["auc"] >= t["mean"]["auc"]  # local fakes: max is at least as good as mean
-    assert r["test_fusion"]["auc"] > 0.9
-    assert r["test_fusion"]["auc"] >= r["test_fusion_without_lipsync"]["auc"] - 1e-9
+    assert len(r["combinations"]) == 7 and r["chosen_on_dev"] in r["combinations"]
+    assert r["combinations"][r["chosen_on_dev"]]["weights_ok"]
+    assert r["test_chosen"]["auc"] > 0.9
+    t = r["test_chosen"]
+    assert t["balanced_accuracy"] == pytest.approx((t["recall"] + t["specificity"]) / 2, abs=1e-3)
+    assert r["test_share_fake"] == 0.75 and r["baseline_always_fake"]["accuracy"] == 0.75
     for f in ("results.json", "results.md", "fusion.json", "sync_anomaly.json"):
         assert (tmp_path / "out" / f).exists()
-    assert "| video + audio + lip-sync |" in (tmp_path / "out" / "results.md").read_text()
+    md = (tmp_path / "out" / "results.md").read_text()
+    assert "| video + audio + lip-sync" in md and "(chosen)" in md and "Balanced accuracy" in md
+
+
+def test_negative_weight_module_is_not_chosen(scores_dir, tmp_path):
+    # make video anti-correlated with the label on dev and test: high = real
+    for split in ("dev", "test"):
+        p = scores_dir / f"{split}.jsonl"
+        recs = [json.loads(x) for x in p.read_text().splitlines()]
+        for r in recs:
+            if r.get("video"):
+                r["video"]["scores"] = [0.9 if r.get("label") == 0 else 0.05] * 32
+        p.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    r = av_fusion.run(scores_dir, tmp_path / "out")
+    assert not r["combinations"]["video"]["weights_ok"]
+    assert "video" not in r["combinations"][r["chosen_on_dev"]]["modules"]
 
 
 def test_window_starts_match_segments():
@@ -124,3 +143,17 @@ def test_score_subset_resumes_and_survives_errors(tmp_path):
     score_lavdf.score_subset(sc2, root, out, ("dev",), local, save_every=2)
     assert len(sc2.calls) == 2
     assert len((out / "dev.jsonl").read_text().splitlines()) == 4
+
+
+def test_video_sanity_tables_and_padding():
+    from forensight.evaluation import video_sanity
+
+    t = video_sanity._auc_table([0, 0, 1, 1, 1], [[0.1, 0.2], [0.3], [0.9, 0.1], [0.8], None])
+    assert t["n"] == 4 and t["faces_found_share"] == 0.8 and t["max"] == 1.0
+    md = video_sanity.to_markdown({"ffpp": {k: t for k in ["all", "Deepfakes", "Face2Face", "FaceSwap",
+                                                           "NeuralTextures"]} | {"mean_score_real": 0.1,
+                                                                                 "mean_score_fake": 0.9},
+                                   "lavdf": {"border_0.0": t, "border_0.3": t}})
+    assert "| all | 4 |" in md and "| 0.3 | 4 |" in md
+    framed = score_lavdf.pad_frame(np.zeros((224, 224, 3), np.uint8), 0.3)
+    assert framed.shape == (224 + 2 * 67, 224 + 2 * 67, 3)
