@@ -204,3 +204,47 @@ def test_face_cropper_falls_back_and_reports_backend():
 def test_face_cropper_raises_when_nothing_loads():
     with pytest.raises(RuntimeError, match="No face detector"):
         FaceCropper(backends=("nope",))
+
+
+def test_video_key_keeps_ffpp_methods_apart(tmp_path):
+    """Regression test (8 Dec 2026): FF++ fakes from one pair share a video_id across methods."""
+    pytest.importorskip("torch")
+    import csv
+
+    import cv2
+    import numpy as np
+
+    from forensight.data.datasets import FaceFrameDataset, video_key
+
+    rows = []
+    for method, vid, label in [("original", "071", 0), ("Deepfakes", "071_054", 1), ("Face2Face", "071_054", 1),
+                               ("FaceSwap", "071_054", 1), ("NeuralTextures", "071_054", 1)]:
+        for f in range(4):
+            p = f"{label}/{method}/{vid}/{f:05d}.jpg"
+            (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(tmp_path / p), np.zeros((32, 32, 3), np.uint8))
+            rows.append({"path": p, "label": label, "method": method, "video_id": vid, "frame": f})
+    with open(tmp_path / "index.csv", "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    ds = FaceFrameDataset(tmp_path, image_size=32, max_frames_per_video=4)
+    assert {r["method"] for r in ds.rows} == {"original", "Deepfakes", "Face2Face", "FaceSwap", "NeuralTextures"}
+    assert len(ds) == 20 and len({video_key(r) for r in ds.rows}) == 5
+    assert ds[4][2] == "Deepfakes/071_054"
+    ds2 = FaceFrameDataset(tmp_path, image_size=32, max_frames_per_video=4, max_frames_per_fake_video=2)
+    assert len(ds2) == 4 + 4 * 2
+    assert [r["frame"] for r in ds2.rows if r["method"] == "FaceSwap"] == ["0", "3"]  # spread, not the first two
+
+
+def test_video_report_per_method():
+    pytest.importorskip("torch")
+    import numpy as np
+
+    from forensight.training.train_video import video_report
+
+    keys = ["original/1", "original/2", "Deepfakes/1_2", "FaceSwap/1_2", "Deepfakes/2_1", "FaceSwap/2_1"]
+    probs = np.array([0.1, 0.2, 0.9, 0.15, 0.8, 0.05])
+    rep = video_report(keys, probs, np.array([0, 0, 1, 1, 1, 1]))
+    assert rep["n_videos"] == 6
+    assert rep["Deepfakes"]["auc"] == 1.0 and rep["FaceSwap"]["auc"] == 0.25
