@@ -67,6 +67,46 @@ def window_starts(n_samples: int, win: int, hop: int) -> list[int]:
     return starts
 
 
+def pad_frame(frame: np.ndarray, pad: float) -> np.ndarray:
+    """Add a black border of ``pad`` x the frame size on every side. Used to test whether
+    tight 224x224 face clips (LAV-DF) are framed differently from FF++ training crops."""
+    import cv2
+
+    if pad <= 0:
+        return frame
+    h, w = frame.shape[:2]
+    py, px = int(round(h * pad)), int(round(w * pad))
+    return cv2.copyMakeBorder(frame, py, py, px, px, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+
+
+def video_frame_scores(analyser, frames: list[np.ndarray], num_frames: int = 32, pad: float = 0.0,
+                       already_sampled: bool = False) -> dict | None:
+    """Fake score for each of ``num_frames`` evenly spaced face frames (the video module)."""
+    import torch
+
+    from forensight.data.video_preprocess import sample_frame_indices
+    from forensight.inference import _sigmoid, prepare_face
+
+    a = analyser
+    if a.video_model is None or not frames:
+        return None
+    picks = range(len(frames)) if already_sampled else sample_frame_indices(len(frames), num_frames)
+    faces, idxs = [], []
+    for i in picks:
+        face = a.cropper.crop(pad_frame(frames[i], pad), size=a.image_size)
+        if face is not None:
+            faces.append(prepare_face(face, a.image_size))
+            idxs.append(int(i))
+    if not faces:
+        return None
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(faces), a.batch_size):
+            x = torch.from_numpy(np.stack(faces[i:i + a.batch_size])).to(a.device)
+            out.append(_sigmoid(a.video_model(x).float().cpu().numpy()))
+    return {"frames": idxs, "scores": np.round(np.concatenate(out), 4).tolist()}
+
+
 class LavdfScorer:
     def __init__(self, video_checkpoint=None, syncnet_weights="third_party/syncnet/syncnet_v2.model",
                  aasist_dir="third_party/aasist", num_frames: int = 32, device=None,
@@ -82,28 +122,7 @@ class LavdfScorer:
         self.analyser, self.sync, self.num_frames = analyser, sync, num_frames
 
     def _video(self, frames: list[np.ndarray]) -> dict | None:
-        import torch
-
-        from forensight.data.video_preprocess import sample_frame_indices
-        from forensight.inference import _sigmoid, prepare_face
-
-        a = self.analyser
-        if a.video_model is None:
-            return None
-        faces, idxs = [], []
-        for i in sample_frame_indices(len(frames), self.num_frames):
-            face = a.cropper.crop(frames[i], size=a.image_size)
-            if face is not None:
-                faces.append(prepare_face(face, a.image_size))
-                idxs.append(i)
-        if not faces:
-            return None
-        out = []
-        with torch.no_grad():
-            for i in range(0, len(faces), a.batch_size):
-                x = torch.from_numpy(np.stack(faces[i:i + a.batch_size])).to(a.device)
-                out.append(_sigmoid(a.video_model(x).float().cpu().numpy()))
-        return {"frames": idxs, "scores": np.round(np.concatenate(out), 4).tolist()}
+        return video_frame_scores(self.analyser, frames, self.num_frames)
 
     def _audio(self, wav: np.ndarray) -> dict | None:
         import torch
