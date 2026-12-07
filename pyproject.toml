@@ -26,6 +26,7 @@ dl = [
   "timm>=0.9",
   "soundfile>=0.12",
   "mediapipe>=0.10",
+  "python_speech_features>=0.6",  # MFCC exactly as SyncNet's official code
 ]
 app = ["flask>=3.0"]
 dev = ["pytest>=7.4", "ruff>=0.4"]
