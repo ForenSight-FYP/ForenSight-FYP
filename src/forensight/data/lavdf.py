@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import random
 import shutil
@@ -53,6 +54,8 @@ CATEGORIES = ("real", "video_fake", "audio_fake", "both_fake")
 SPLITS = ("train", "dev", "test")
 MANIFEST = "manifest.csv"
 ARCHIVE = "lavdf_subset.tar"
+COUNTS = "counts.json"
+_DONE = ".restore_complete"
 _META_NAMES = ("metadata.min.json", "metadata.json")
 _DROP_KEYS = ("timestamps", "transcript")  # large and not needed
 
@@ -232,16 +235,52 @@ def prepare(tar_path: str | Path, out_dir: str | Path, work_dir: str | Path = "/
     shutil.copy2(clips / MANIFEST, out_dir / MANIFEST)
     shutil.copy2(meta_path, out_dir / "lavdf_metadata.min.json")
     summary = {"full": full, "subset": counts(subset), "seed": seed, "n_subset": len(subset),
-               "archive_bytes": local_archive.stat().st_size}
-    (out_dir / "counts.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+               "archive_bytes": local_archive.stat().st_size, "archive_sha256": sha256(local_archive)}
+    # written last: its presence means everything above was copied
+    (out_dir / COUNTS).write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
 
 
+def sha256(path: str | Path, chunk: int = 1 << 22) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(chunk):
+            h.update(block)
+    return h.hexdigest()
+
+
+def check_archive(archive: str | Path, full: bool = True) -> str | None:
+    """None if the archive matches counts.json next to it, else the reason it does not.
+
+    A Drive copy can be incomplete if the Colab runtime was closed or switched before
+    Drive finished uploading it; such a file still opens as a tar but stops early.
+    """
+    archive = Path(archive)
+    counts_path = archive.parent / COUNTS
+    if not archive.exists():
+        return f"{archive} not found"
+    if not counts_path.exists():
+        return f"{counts_path} not found"
+    info = json.loads(counts_path.read_text(encoding="utf-8"))
+    size, want = archive.stat().st_size, info.get("archive_bytes")
+    if want is not None and size != want:
+        return f"archive is {size / 1e6:.0f} MB but should be {want / 1e6:.0f} MB (incomplete copy)"
+    if full and info.get("archive_sha256") and sha256(archive) != info["archive_sha256"]:
+        return "archive checksum does not match counts.json (damaged or incomplete copy)"
+    return None
+
+
 def restore(archive: str | Path, dest: str | Path = "/content/lavdf_subset") -> list[LavdfItem]:
-    """Unpack the subset archive from Drive to the fast local disk (skips if already there)."""
+    """Unpack the subset archive from Drive to the fast local disk (skips if already fully done)."""
     dest = Path(dest)
-    if not (dest / MANIFEST).exists():
-        dest.mkdir(parents=True, exist_ok=True)
+    if not (dest / _DONE).exists():
+        problem = check_archive(archive)
+        if problem:
+            raise RuntimeError(f"LAV-DF subset archive is not usable: {problem}. Run 5a again "
+                               "(it redoes the subset when the Drive copy is incomplete).")
+        if dest.exists():  # leftovers from an interrupted restore
+            shutil.rmtree(dest)
+        dest.mkdir(parents=True)
         with tarfile.open(archive) as tf:
             if hasattr(tarfile, "data_filter"):  # Python 3.12+ (and patched 3.10/3.11): safe extraction
                 tf.extractall(dest, filter="data")
@@ -250,7 +289,9 @@ def restore(archive: str | Path, dest: str | Path = "/content/lavdf_subset") -> 
     items = read_manifest(dest / MANIFEST)
     missing = [i.file for i in items if not (dest / i.file).exists()]
     if missing:
+        (dest / _DONE).unlink(missing_ok=True)
         raise FileNotFoundError(f"{len(missing)} clips missing after restore, e.g. {missing[0]}")
+    (dest / _DONE).write_text("ok", encoding="utf-8")
     return items
 
 
@@ -268,12 +309,18 @@ def main(argv=None) -> None:
     b = sub.add_parser("restore")
     b.add_argument("--archive", required=True)
     b.add_argument("--dest", default="/content/lavdf_subset")
+    c = sub.add_parser("check", help="exit 0 if the Drive archive is complete, 1 if not")
+    c.add_argument("--archive", required=True)
     args = p.parse_args(argv)
     if args.cmd == "prepare":
         s = prepare(args.tar, args.out, args.work, args.dev_per_category, args.test_per_category,
                     args.train_real, args.seed)
         print(f"Subset: {s['n_subset']} clips, {s['archive_bytes'] / 1e6:.0f} MB")
         print(json.dumps(s["subset"], indent=2))
+    elif args.cmd == "check":
+        problem = check_archive(args.archive)
+        print(problem or "LAV-DF subset archive is complete")
+        raise SystemExit(1 if problem else 0)
     else:
         items = restore(args.archive, args.dest)
         print(f"{len(items)} clips ready in {args.dest}")
