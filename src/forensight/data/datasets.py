@@ -17,24 +17,37 @@ IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 
+def video_key(row: dict) -> str:
+    """One key per video file. FF++ fakes made from the same pair share a video_id across the
+    four methods (Deepfakes/071_054, Face2Face/071_054, ...), so the method must be part of
+    the key. Before 8 Dec 2026 the key was video_id alone, which (a) let the per-video frame cap
+    keep only the first method (Deepfakes) for training and (b) merged the four methods' fakes
+    into one "video" at validation/test time, inflating the video-level AUC."""
+    return f"{row.get('method', '')}/{row['video_id']}"
+
+
 class FaceFrameDataset(Dataset):
     """Face crops written by video_preprocess.py, read from <split_dir>/index.csv."""
 
     def __init__(self, split_dir: str | Path, image_size: int = 380, train: bool = False,
-                 max_frames_per_video: int | None = None):
+                 max_frames_per_video: int | None = None, max_frames_per_fake_video: int | None = None):
         self.root = Path(split_dir)
         self.image_size = image_size
         self.train = train
         with open(self.root / "index.csv", encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
-        if max_frames_per_video:
-            kept, count = [], {}
+        if max_frames_per_video or max_frames_per_fake_video:
+            groups: dict[str, list[dict]] = {}
             for r in rows:
-                n = count.get(r["video_id"], 0)
-                if n < max_frames_per_video:
-                    kept.append(r)
-                    count[r["video_id"]] = n + 1
-            rows = kept
+                groups.setdefault(video_key(r), []).append(r)
+            rows = []
+            for g in groups.values():
+                cap = max_frames_per_video
+                if int(g[0]["label"]) == 1 and max_frames_per_fake_video:
+                    cap = max_frames_per_fake_video
+                if cap and len(g) > cap:  # evenly spread over the video, not just its first frames
+                    g = [g[i] for i in np.unique(np.linspace(0, len(g) - 1, cap).round().astype(int))]
+                rows.extend(g)
         self.rows = rows
 
     def __len__(self):
@@ -67,7 +80,7 @@ class FaceFrameDataset(Dataset):
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         img = (img - IMAGENET_MEAN) / IMAGENET_STD
         x = torch.from_numpy(img.transpose(2, 0, 1))
-        return x, torch.tensor(float(r["label"])), r["video_id"]
+        return x, torch.tensor(float(r["label"])), video_key(r)
 
 
 class ASVspoofDataset(Dataset):
