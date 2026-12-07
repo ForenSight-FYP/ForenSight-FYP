@@ -139,6 +139,26 @@ def choose_aggregator(recs, module: str, label_key: str) -> tuple[str, dict]:
     return best, table
 
 
+COMBOS = (("video",), ("audio",), ("av",), ("video", "audio"), ("video", "av"), ("audio", "av"),
+          ("video", "audio", "av"))
+
+
+def _name(combo) -> str:
+    return " + ".join({"av": "lip-sync"}.get(m, m) for m in combo)
+
+
+def cv_predict(S: dict[str, np.ndarray], y: np.ndarray, combo, folds: int = 5, seed: int = 0) -> np.ndarray:
+    """Out-of-fold fused scores on dev, so the combination is judged on clips its fusion did not see."""
+    from sklearn.model_selection import StratifiedKFold
+
+    sub = {m: S[m] for m in combo}
+    oof = np.full(len(y), np.nan)
+    for tr, te in StratifiedKFold(folds, shuffle=True, random_state=seed).split(np.zeros(len(y)), y):
+        f = LateFusion().fit({m: v[tr] for m, v in sub.items()}, y[tr])
+        oof[te] = f.predict({m: v[te] for m, v in sub.items()})
+    return oof
+
+
 def run(scores_dir: str | Path, out_dir: str | Path) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -154,39 +174,52 @@ def run(scores_dir: str | Path, out_dir: str | Path) -> dict:
     S_test = module_scores(test, anomaly, v_agg, a_agg)
     y_dev, y_test = _labels(dev), _labels(test)
 
-    fusion = LateFusion().fit(S_dev, y_dev)
-    fusion.save(out_dir / "fusion.json")
-    p_dev, p_test = fusion.predict(S_dev), fusion.predict(S_test)
-    _, thr = eer(y_dev, p_dev)
-
-    # ablation: same fusion without the lip-sync module
-    va = {k: S_dev[k] for k in ("video", "audio")}
-    fusion_va = LateFusion().fit(va, y_dev)
-    p_test_va = fusion_va.predict({k: S_test[k] for k in ("video", "audio")})
-    _, thr_va = eer(y_dev, fusion_va.predict(va))
+    # every combination of modules: judged on dev by 5-fold cross-validation, reported on test
+    combos = {}
+    for combo in COMBOS:
+        oof = cv_predict(S_dev, y_dev, combo)
+        fus = LateFusion().fit({m: S_dev[m] for m in combo}, y_dev)
+        full = fus.models.get(tuple(combo))
+        weights = dict(zip(combo, full.coef.round(3).tolist())) if full else {}
+        combos[_name(combo)] = {
+            "modules": list(combo), "fusion": fus, "oof": oof,
+            "dev_cv_auc": _auc_eer(y_dev, oof)["auc"],
+            # a module whose higher "fake" score pushes the verdict towards REAL is not trusted
+            "weights": weights, "weights_ok": bool(full) and all(w >= 0 for w in weights.values()),
+            "test": _auc_eer(y_test, fus.predict({m: S_test[m] for m in combo})),
+        }
+    ok = [k for k, c in combos.items() if c["weights_ok"]] or list(combos)
+    chosen = max(ok, key=lambda k: (combos[k]["dev_cv_auc"] or -1, -len(combos[k]["modules"])))
+    c = combos[chosen]
+    c["fusion"].save(out_dir / "fusion.json")
+    _, thr = eer(y_dev, c["oof"])  # threshold from out-of-fold dev scores, never from test
+    p_test = c["fusion"].predict({m: S_test[m] for m in c["modules"]})
 
     cats = np.array([r["category"] for r in test])
-
-    def per_category(p, t):
-        return {c: round(float((p[cats == c] >= t).mean()), 4) if (cats == c).any() else None for c in CATEGORIES}
-
+    flagged = {k: round(float((p_test[cats == k] >= thr).mean()), 4) if (cats == k).any() else None
+               for k in CATEGORIES}
     tm = threshold_metrics(y_test, p_test, thr).as_dict()
+    specificity = 1.0 - (flagged["real"] or 0.0)
+    prev = float(y_test.mean())
     results = {
         "n": {"train_real": len(train), "dev": len(dev), "test": len(test)},
+        "test_share_fake": round(prev, 4),
         "aggregator_choice_on_dev": {"video": v_agg, "audio": a_agg, "video_table": v_table, "audio_table": a_table},
         "test_single_modules": {
             m: {"vs_overall_label": _auc_eer(y_test, S_test[m]),
                 "vs_own_label": _auc_eer(_labels(test, OWN_LABEL[m]), S_test[m])}
             for m in ("video", "audio", "av")
         },
-        "test_fusion": {**_auc_eer(y_test, p_test), "threshold_from_dev": round(thr, 4),
+        "combinations": {k: {kk: v for kk, v in cc.items() if kk not in ("fusion", "oof")} for k, cc in combos.items()},
+        "chosen_on_dev": chosen,
+        "test_chosen": {**c["test"], "threshold_from_dev": round(thr, 4),
                         "accuracy": round(tm["accuracy"], 4), "precision": round(tm["precision"], 4),
                         "recall": round(tm["recall"], 4), "f1": round(tm["f1"], 4),
-                        "flagged_fake_by_category": per_category(p_test, thr)},
-        "test_fusion_without_lipsync": {**_auc_eer(y_test, p_test_va),
-                                        "flagged_fake_by_category": per_category(p_test_va, thr_va)},
-        "fusion_weights": {",".join(k): {"coef": m.coef.round(3).tolist(), "intercept": round(m.intercept, 3)}
-                           for k, m in fusion.models.items()},
+                        "specificity": round(specificity, 4),
+                        "balanced_accuracy": round((tm["recall"] + specificity) / 2, 4),
+                        "flagged_fake_by_category": flagged},
+        "baseline_always_fake": {"accuracy": round(prev, 4), "f1": round(2 * prev / (1 + prev), 4),
+                                 "balanced_accuracy": 0.5},
     }
     (out_dir / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     (out_dir / "results.md").write_text(to_markdown(results), encoding="utf-8")
@@ -197,30 +230,40 @@ def to_markdown(r: dict) -> str:
     def f(x):
         return "n/a" if x is None else f"{x:.4f}"
 
+    agg = r["aggregator_choice_on_dev"]
     L = ["# LAV-DF results (Step 3)", "",
-         f"Clips: train real {r['n']['train_real']}, dev {r['n']['dev']}, test {r['n']['test']}. "
-         f"Score rule chosen on dev: video = {r['aggregator_choice_on_dev']['video']}, "
-         f"audio = {r['aggregator_choice_on_dev']['audio']}.", "",
+         f"Clips: train real {r['n']['train_real']}, dev {r['n']['dev']}, test {r['n']['test']} "
+         f"({r['test_share_fake']:.0%} of test clips are fake). "
+         f"Score rule chosen on dev: video = {agg['video']}, audio = {agg['audio']}.", "",
          "## Dev: per-frame/window aggregation (AUC against the module's own label)", "",
          "| Module | mean | max | top3 |", "|---|---|---|---|"]
     for m in ("video", "audio"):
-        t = r["aggregator_choice_on_dev"][f"{m}_table"]
+        t = agg[f"{m}_table"]
         L.append(f"| {m} | " + " | ".join(f(t[h]["auc"]) for h in AGGREGATORS) + " |")
-    L += ["", "## Test: single modules", "", "| Module | AUC (fake overall) | EER | AUC (own label) | EER |",
-          "|---|---|---|---|---|"]
+    L += ["", "## Test: single modules (raw scores, not flipped)", "",
+          "| Module | AUC (fake overall) | EER | AUC (own label) | EER |", "|---|---|---|---|---|"]
     for m, d in r["test_single_modules"].items():
         a, b = d["vs_overall_label"], d["vs_own_label"]
-        L.append(f"| {m} | {f(a['auc'])} | {f(a['eer'])} | {f(b['auc'])} | {f(b['eer'])} |")
-    tf, tv = r["test_fusion"], r["test_fusion_without_lipsync"]
-    L += ["", "## Test: fusion", "", "| System | AUC | EER |", "|---|---|---|",
-          f"| video + audio + lip-sync | {f(tf['auc'])} | {f(tf['eer'])} |",
-          f"| video + audio only | {f(tv['auc'])} | {f(tv['eer'])} |", "",
-          f"At the dev threshold {tf['threshold_from_dev']}: accuracy {f(tf['accuracy'])}, "
-          f"precision {f(tf['precision'])}, recall {f(tf['recall'])}, F1 {f(tf['f1'])}.", "",
-          "Share of test clips flagged FAKE (real = false alarms):", "",
-          "| Category | with lip-sync | without |", "|---|---|---|"]
-    for c in CATEGORIES:
-        L.append(f"| {c} | {f(tf['flagged_fake_by_category'][c])} | {f(tv['flagged_fake_by_category'][c])} |")
+        L.append(f"| {_name((m,))} | {f(a['auc'])} | {f(a['eer'])} | {f(b['auc'])} | {f(b['eer'])} |")
+    L += ["", "## Module combinations (chosen on dev, reported on test)", "",
+          "| Combination | Dev AUC (5-fold CV) | Weights all positive | Test AUC | Test EER |",
+          "|---|---|---|---|---|"]
+    for k, c in r["combinations"].items():
+        mark = " **(chosen)**" if k == r["chosen_on_dev"] else ""
+        w = "yes" if c["weights_ok"] else "no (" + ", ".join(f"{_name((m,))} {v:+.2f}" for m, v in c["weights"].items()
+                                                             if v < 0) + ")"
+        L.append(f"| {k}{mark} | {f(c['dev_cv_auc'])} | {w} | {f(c['test']['auc'])} | {f(c['test']['eer'])} |")
+    t, b = r["test_chosen"], r["baseline_always_fake"]
+    L += ["", f"## Chosen system on test: {r['chosen_on_dev']}", "",
+          f"Threshold {t['threshold_from_dev']} (fixed on dev). "
+          f"Balanced accuracy **{f(t['balanced_accuracy'])}** (fakes caught {f(t['recall'])}, "
+          f"real clips passed {f(t['specificity'])}). Accuracy {f(t['accuracy'])}, precision {f(t['precision'])}, "
+          f"F1 {f(t['f1'])}.", "",
+          f"For comparison, answering FAKE for every clip gives accuracy {f(b['accuracy'])}, F1 {f(b['f1'])} and "
+          f"balanced accuracy 0.5000, so use AUC, EER and balanced accuracy, not accuracy or F1.", "",
+          "| Category | Share flagged FAKE |", "|---|---|"]
+    for k in CATEGORIES:
+        L.append(f"| {k}{' (false alarms)' if k == 'real' else ''} | {f(t['flagged_fake_by_category'][k])} |")
     return "\n".join(L) + "\n"
 
 
