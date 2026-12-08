@@ -76,6 +76,9 @@ def test_run_end_to_end(scores_dir, tmp_path):
         assert (tmp_path / "out" / f).exists()
     md = (tmp_path / "out" / "results.md").read_text()
     assert "| video + audio + lip-sync" in md and "(chosen)" in md and "Balanced accuracy" in md
+    op = r["operating_points"]["10%"]
+    assert op["test_false_alarms"] <= 0.25 and 0 <= op["test_fakes_caught"] <= 1
+    assert "fixed false-alarm rate" in md
 
 
 def test_negative_weight_module_is_not_chosen(scores_dir, tmp_path):
