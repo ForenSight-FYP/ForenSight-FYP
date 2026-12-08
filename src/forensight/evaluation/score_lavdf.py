@@ -115,11 +115,17 @@ class LavdfScorer:
             from forensight.inference import Analyser
 
             analyser = Analyser(video_checkpoint, aasist_dir=aasist_dir, num_frames=num_frames, device=device)
-        if sync is None:
+        self.analyser, self._sync, self.num_frames = analyser, sync, num_frames
+        self._sync_args = (syncnet_weights, device)
+
+    @property
+    def sync(self):
+        """SyncNet is loaded on first use, so a video-only re-score (--reuse) does not need it."""
+        if self._sync is None:
             from forensight.models.syncnet import SyncScorer
 
-            sync = SyncScorer(syncnet_weights, device=device)
-        self.analyser, self.sync, self.num_frames = analyser, sync, num_frames
+            self._sync = SyncScorer(self._sync_args[0], device=self._sync_args[1])
+        return self._sync
 
     def _video(self, frames: list[np.ndarray]) -> dict | None:
         return video_frame_scores(self.analyser, frames, self.num_frames)
