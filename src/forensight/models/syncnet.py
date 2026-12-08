@@ -88,9 +88,15 @@ class SyncNetModel(nn.Module):
 def load_weights(model: SyncNetModel, path: str | Path) -> None:
     """Load syncnet_v2.model. It was saved by an old PyTorch, so BatchNorm layers have no
     ``num_batches_tracked`` entries (unused at inference); any other mismatch is an error."""
+    import hashlib
+
+    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    if digest != SHA256:
+        raise RuntimeError(f"{path} is damaged or incomplete (SHA-256 mismatch). Delete it and run "
+                           "scripts/setup_syncnet.sh again.")
     try:
         state = torch.load(path, map_location="cpu", weights_only=True)
-    except Exception:  # very old pickle format; the file's SHA-256 was checked by setup_syncnet.sh
+    except Exception:  # very old pickle format; the file's SHA-256 was checked above
         state = torch.load(path, map_location="cpu", weights_only=False)
     state = {k.removeprefix("__S__."): v for k, v in state.items()}
     res = model.load_state_dict(state, strict=False)
