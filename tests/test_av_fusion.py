@@ -112,6 +112,7 @@ def test_to_25fps():
 class _FakeScorer(score_lavdf.LavdfScorer):
     def __init__(self, fail_on=None):
         self.calls, self.fail_on = [], fail_on
+        self._sync = None
 
     def score_clip(self, path, modules=("video", "audio", "sync")):
         self.calls.append((str(path), modules))
