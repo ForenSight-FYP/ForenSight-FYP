@@ -159,6 +159,24 @@ def cv_predict(S: dict[str, np.ndarray], y: np.ndarray, combo, folds: int = 5, s
     return oof
 
 
+def operating_points(p_dev, y_dev, p_test, y_test, cats, targets=(0.10, 0.05)) -> dict:
+    """Thresholds set on dev *real* clips for a fixed false-alarm rate (e.g. 10%), then applied
+    to test. For a tool people use, "how many fakes do we catch if only 1 in 10 real clips is
+    flagged" is easier to read than the equal-error point."""
+    real_dev = np.sort(p_dev[(y_dev == 0) & ~np.isnan(p_dev)])
+    out = {}
+    for t in targets:
+        thr = float(np.quantile(real_dev, 1 - t)) if len(real_dev) else float("nan")
+        flagged = p_test >= thr
+        out[f"{t:.0%}"] = {
+            "threshold_from_dev": round(thr, 4),
+            "test_false_alarms": round(float(flagged[y_test == 0].mean()), 4),
+            "test_fakes_caught": round(float(flagged[y_test == 1].mean()), 4),
+            "by_category": {k: round(float(flagged[cats == k].mean()), 4) for k in CATEGORIES if (cats == k).any()},
+        }
+    return out
+
+
 def run(scores_dir: str | Path, out_dir: str | Path) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -218,6 +236,7 @@ def run(scores_dir: str | Path, out_dir: str | Path) -> dict:
                         "specificity": round(specificity, 4),
                         "balanced_accuracy": round((tm["recall"] + specificity) / 2, 4),
                         "flagged_fake_by_category": flagged},
+        "operating_points": operating_points(c["oof"], y_dev, p_test, y_test, cats),
         "baseline_always_fake": {"accuracy": round(prev, 4), "f1": round(2 * prev / (1 + prev), 4),
                                  "balanced_accuracy": 0.5},
     }
@@ -264,6 +283,15 @@ def to_markdown(r: dict) -> str:
           "| Category | Share flagged FAKE |", "|---|---|"]
     for k in CATEGORIES:
         L.append(f"| {k}{' (false alarms)' if k == 'real' else ''} | {f(t['flagged_fake_by_category'][k])} |")
+    ops = r.get("operating_points") or {}
+    if ops:
+        L += ["", "## Chosen system at a fixed false-alarm rate (threshold set on dev real clips)", "",
+              "| Target false alarms | Threshold | Test false alarms | Test fakes caught | video_fake | audio_fake "
+              "| both_fake |", "|---|---|---|---|---|---|---|"]
+        for k, o in ops.items():
+            b = o["by_category"]
+            L.append(f"| {k} | {o['threshold_from_dev']} | {f(o['test_false_alarms'])} | {f(o['test_fakes_caught'])} "
+                     f"| {f(b.get('video_fake'))} | {f(b.get('audio_fake'))} | {f(b.get('both_fake'))} |")
     return "\n".join(L) + "\n"
 
 
