@@ -1,7 +1,7 @@
 """Analyse one media file: the core of the ForenSight product (Step 2).
 
     from forensight.inference import Analyser
-    analyser = Analyser(video_checkpoint=".../runs/video_effnet_b4/best.pt")
+    analyser = Analyser(video_checkpoint=".../runs/video_effnet_b4_v2/best.pt")
     result = analyser.analyse("clip.mp4")
     print(result.summary())
 
@@ -189,7 +189,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Analyse video/audio files for deepfakes.")
     p.add_argument("files", nargs="+")
     p.add_argument("--video-checkpoint",
-                   default="/content/drive/MyDrive/forensight/runs/video_effnet_b4/best.pt")
+                   default="/content/drive/MyDrive/forensight/runs/video_effnet_b4_v2/best.pt")
     p.add_argument("--no-audio", action="store_true")
     a = p.parse_args(argv)
     analyser = Analyser(a.video_checkpoint, use_audio=not a.no_audio)

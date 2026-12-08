@@ -157,3 +157,30 @@ def test_video_sanity_tables_and_padding():
     assert "| all | 4 |" in md and "| 0.3 | 4 |" in md
     framed = score_lavdf.pad_frame(np.zeros((224, 224, 3), np.uint8), 0.3)
     assert framed.shape == (224 + 2 * 67, 224 + 2 * 67, 3)
+
+
+def test_reuse_rescores_only_video(tmp_path):
+    from forensight.data import lavdf
+
+    items = [lavdf.LavdfItem("train/000000.mp4", "train", 0, 0, 0, "real"),
+             lavdf.LavdfItem("dev/000001.mp4", "dev", 1, 1, 0, "video_fake")]
+    root = tmp_path / "root"
+    root.mkdir()
+    lavdf.write_manifest(items, root / lavdf.MANIFEST)
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "train.jsonl").write_text(json.dumps({"file": "train/000000.mp4", "sync": {"conf": 5.0}}) + "\n")
+    (old / "dev.jsonl").write_text(json.dumps({"file": "dev/000001.mp4", "video": {"scores": [0.1]},
+                                               "audio": {"scores": [0.7]}, "sync": {"conf": 2.0}}) + "\n")
+
+    class S(_FakeScorer):
+        def score_clip(self, path, modules=("video", "audio", "sync")):
+            self.calls.append((str(path), modules))
+            return {"video": {"frames": [0], "scores": [0.9]}, "audio": None, "sync": None, "notes": []}
+
+    sc = S()
+    score_lavdf.score_subset(sc, root, tmp_path / "new", ("train", "dev"), tmp_path / "loc", reuse_dir=old)
+    assert sc.calls == [(str(root / "dev/000001.mp4"), ("video",))]  # train copied, dev: video only
+    dev = json.loads((tmp_path / "new" / "dev.jsonl").read_text())
+    assert dev["video"]["scores"] == [0.9] and dev["audio"]["scores"] == [0.7] and dev["sync"]["conf"] == 2.0
+    assert json.loads((tmp_path / "new" / "train.jsonl").read_text())["sync"]["conf"] == 5.0
