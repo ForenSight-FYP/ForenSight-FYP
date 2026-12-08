@@ -16,7 +16,7 @@ are already in the file. A clip that fails is recorded with an ``error`` and ski
 
     python -m forensight.evaluation.score_lavdf --root /content/lavdf_subset \
         --out /content/drive/MyDrive/forensight/runs/lavdf_scores \
-        --video-checkpoint /content/drive/MyDrive/forensight/runs/video_effnet_b4/best.pt
+        --video-checkpoint /content/drive/MyDrive/forensight/runs/video_effnet_b4_v2/best.pt
 """
 
 from __future__ import annotations
@@ -151,11 +151,12 @@ class LavdfScorer:
         rec: dict = {"video": None, "audio": None, "sync": None, "notes": []}
         frames, fps = read_all_frames(path)
         rec["n_frames"], rec["fps"] = len(frames), round(fps, 3)
-        try:
-            wav = load_audio(path)
-        except Exception:
-            wav = None
-            rec["notes"].append("no readable audio track")
+        wav = None
+        if "audio" in modules or "sync" in modules:
+            try:
+                wav = load_audio(path)
+            except Exception:
+                rec["notes"].append("no readable audio track")
         if "video" in modules:
             rec["video"] = self._video(frames)
         if "audio" in modules and wav is not None:
@@ -180,7 +181,9 @@ def _load_done(path: Path) -> set[str]:
 
 def score_subset(scorer: LavdfScorer, root: str | Path, out_dir: str | Path, splits=("train", "dev", "test"),
                  local_dir: str | Path = "/content/lavdf_scores", save_every: int = 50,
-                 limit: int | None = None) -> dict:
+                 limit: int | None = None, reuse_dir: str | Path | None = None) -> dict:
+    """``reuse_dir``: an earlier score folder. Only the video module is re-scored (e.g. after
+    retraining the video model); audio and lip-sync results are copied from it unchanged."""
     root, out_dir, local = Path(root), Path(out_dir), Path(local_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     local.mkdir(parents=True, exist_ok=True)
@@ -198,7 +201,16 @@ def score_subset(scorer: LavdfScorer, root: str | Path, out_dir: str | Path, spl
         done = _load_done(local_f)
         left = [i for i in todo if i.file not in done]
         modules = ("sync",) if split == "train" else ("video", "audio", "sync")
-        print(f"[{split}] {len(todo) - len(left)} done, {len(left)} to score ({', '.join(modules)})", flush=True)
+        old = {}
+        if reuse_dir is not None:
+            for ln in (Path(reuse_dir) / f"{split}.jsonl").read_text(encoding="utf-8").splitlines():
+                if ln.strip():
+                    r = json.loads(ln)
+                    if "error" not in r:
+                        old[r["file"]] = r
+            modules = () if split == "train" else ("video",)
+        print(f"[{split}] {len(todo) - len(left)} done, {len(left)} to score ({', '.join(modules) or 'copied'})",
+              flush=True)
         t0, n_err = time.time(), 0
         with open(local_f, "a", encoding="utf-8") as f:
             for k, item in enumerate(left, 1):
@@ -206,7 +218,14 @@ def score_subset(scorer: LavdfScorer, root: str | Path, out_dir: str | Path, spl
                         "video_label": item.video_label, "audio_label": item.audio_label,
                         "fake_periods": item.fake_periods, "duration": item.duration}
                 try:
-                    base.update(scorer.score_clip(root / item.file, modules))
+                    if item.file in old:
+                        rec = dict(old[item.file])
+                        if modules:
+                            rec["video"] = scorer.score_clip(root / item.file, modules)["video"]
+                        base.update(rec)
+                    else:
+                        base.update(scorer.score_clip(root / item.file, ("sync",) if split == "train"
+                                                      else ("video", "audio", "sync")))
                 except Exception as e:  # one bad clip must not stop a multi-hour run
                     base["error"] = f"{type(e).__name__}: {e}"
                     n_err += 1
@@ -233,9 +252,13 @@ def main(argv=None) -> None:
     p.add_argument("--num-frames", type=int, default=32)
     p.add_argument("--limit", type=int, default=None, help="only the first N clips per split (smoke test)")
     p.add_argument("--local", default="/content/lavdf_scores")
+    p.add_argument("--reuse", default=None,
+                   help="earlier score folder: re-score only the video module, copy audio and lip-sync from it")
     args = p.parse_args(argv)
     scorer = LavdfScorer(args.video_checkpoint, args.syncnet, args.aasist_dir, args.num_frames)
-    print(json.dumps(score_subset(scorer, args.root, args.out, args.splits, args.local, limit=args.limit), indent=2))
+    summary = score_subset(scorer, args.root, args.out, args.splits, args.local, limit=args.limit,
+                           reuse_dir=args.reuse)
+    print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":
