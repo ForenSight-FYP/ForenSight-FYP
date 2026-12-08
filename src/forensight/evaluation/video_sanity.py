@@ -16,7 +16,7 @@ Two questions, answered with the *same* code that scored LAV-DF
    our preprocessing, not the model. Dev only: test stays untouched.
 
     python -m forensight.evaluation.video_sanity \
-        --video-checkpoint .../runs/video_effnet_b4/best.pt \
+        --video-checkpoint .../runs/video_effnet_b4_v2/best.pt \
         --ffpp-root .../datasets/FaceForensics++ --lavdf-root /content/lavdf_subset \
         --out .../runs/video_sanity
 """
