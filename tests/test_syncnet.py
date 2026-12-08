@@ -62,13 +62,20 @@ def test_interp_boxes():
     assert t.shape == (11, 3) and t[5, 0] == pytest.approx(10.0)
 
 
-def test_load_weights_accepts_old_batchnorm_files(tmp_path):
+def test_load_weights_accepts_old_batchnorm_files(tmp_path, monkeypatch):
     src = syncnet.SyncNetModel().state_dict()
     old = {k: v for k, v in src.items() if not k.endswith("num_batches_tracked")}  # pre-0.4 PyTorch save
     torch.save(old, tmp_path / "w.model")
+    import hashlib
+
+    monkeypatch.setattr(syncnet, "SHA256", hashlib.sha256((tmp_path / "w.model").read_bytes()).hexdigest())
     m = syncnet.SyncNetModel()
     syncnet.load_weights(m, tmp_path / "w.model")
     assert torch.equal(m.state_dict()["netcnnaud.0.weight"], src["netcnnaud.0.weight"])
     torch.save({"something.else": torch.zeros(1)}, tmp_path / "bad.model")
-    with pytest.raises(RuntimeError):
+    monkeypatch.setattr(syncnet, "SHA256", hashlib.sha256((tmp_path / "bad.model").read_bytes()).hexdigest())
+    with pytest.raises(RuntimeError, match="does not match"):
         syncnet.load_weights(syncnet.SyncNetModel(), tmp_path / "bad.model")
+    (tmp_path / "half.model").write_bytes((tmp_path / "w.model").read_bytes()[:1000])
+    with pytest.raises(RuntimeError, match="damaged or incomplete"):
+        syncnet.load_weights(syncnet.SyncNetModel(), tmp_path / "half.model")
