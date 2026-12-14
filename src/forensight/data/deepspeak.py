@@ -29,7 +29,7 @@ that shortcut, and short clips keep scoring time and memory reasonable on Colab.
 ``manifest.csv`` has the same columns as the LAV-DF one, so ``forensight.evaluation.score_lavdf``
 scores it unchanged (``--root /content/deepspeak_subset --splits test``). Categories follow
 LAV-DF: every DeepSpeak fake changes the face, so it is ``video_fake``, or ``both_fake`` if the
-voice is AI-generated. ``details.csv`` adds the kind of fake, engine and voice for each clip.
+voice is AI-generated. ``details.csv`` adds the kind of fake, engine, face-swap variant and voice for each clip.
 """
 
 from __future__ import annotations
@@ -119,6 +119,7 @@ class DsClip:
     audio: str  # "real" or the voice engine (elevenlabs, playht, speechify)
     script: str
     split: str
+    variant: str = ""  # face swap only: swapper model + face restorer (``gen-config``)
     member: str = ""  # path inside the zip
     zip: str = ""
     bytes: int = 0
@@ -132,6 +133,10 @@ class DsClip:
         if self.type == "real":
             return "real"
         return "both_fake" if self.audio_fake else "video_fake"
+
+    @property
+    def generator(self) -> str:
+        return f"{self.engine}/{self.variant}" if self.variant else self.engine
 
     @property
     def group(self) -> str:
@@ -170,6 +175,7 @@ def build_clips(real_rows: list[dict], fake_rows: list[dict], split_rows: list[d
                                                          default="real").lower(),
                 script=first(r, "script-type", "script").lower(),
                 split=_split_of(r, key_col, split_map),
+                variant="" if typ == "real" else first(r, "gen-config").lower(),
             ))
     return out
 
@@ -208,14 +214,15 @@ def attach_index(clips: list[DsClip], index_rows: list[dict]) -> tuple[list[DsCl
 def select(clips: list[DsClip], n_real: int = 240, per_group: int = 120, split: str = "test",
            drop_no_speech: bool = True, seed: int = 42) -> list[DsClip]:
     """Balanced, deterministic choice from one split. Inside each group (real, or kind of fake x
-    real/AI voice) the generators take turns, so one big engine does not fill the group."""
+    real/AI voice) the generators (and face-swap variants) take turns, so one big engine does
+    not fill the group."""
     rng = random.Random(seed)
     pool = [c for c in clips if c.split == split or split == "any"]
     if drop_no_speech:  # audio and lip-sync need speech
         pool = [c for c in pool if c.script not in NO_SPEECH]
     groups: dict[str, dict[str, list[DsClip]]] = {}
     for c in sorted(pool, key=lambda c: c.source):
-        groups.setdefault(c.group, {}).setdefault(c.engine, []).append(c)
+        groups.setdefault(c.group, {}).setdefault(c.generator, []).append(c)
     chosen = []
     for g in sorted(groups):
         n = n_real if g == "real" else per_group
@@ -376,7 +383,8 @@ def to_items(chosen: list[DsClip], dest: Path) -> list[LavdfItem]:
 
 def write_details(chosen: list[DsClip], path: Path) -> None:
     names = out_names(chosen)
-    rows = [{"file": names[c], "group": c.group, "kind": c.kind, "engine": c.engine, "voice": c.audio,
+    rows = [{"file": names[c], "group": c.group, "kind": c.kind, "engine": c.engine, "variant": c.variant,
+             "voice": c.audio,
              "script": c.script, "category": c.category, "source": c.source, "zip": c.zip,
              "member": c.member, "bytes": c.bytes} for c in chosen]
     _write_rows(path, rows, list(rows[0]) if rows else ["file"])
@@ -430,7 +438,7 @@ def plan(meta_dir: Path, *, n_real: int, per_group: int, split: str, max_gb: flo
     gb = sum(c.bytes for c in chosen) / 1e9
     print(f"Plan: {len(chosen)} clips from split '{split}', {gb:.1f} GB to download")
     for g, n in sorted(Counter(c.group for c in chosen).items()):
-        eng = Counter(c.engine for c in chosen if c.group == g)
+        eng = Counter(c.generator for c in chosen if c.group == g)
         print(f"   {g:28} {n:4}   {dict(eng) if g != 'real' else ''}")
     return chosen
 
