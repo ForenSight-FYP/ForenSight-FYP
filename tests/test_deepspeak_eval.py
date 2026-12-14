@@ -3,10 +3,10 @@ import json
 
 import numpy as np
 import pytest
+from test_av_fusion import _rec  # tests/ is on sys.path (pytest prepend import mode)
 
 from forensight.evaluation import deepspeak_eval
 from forensight.fusion import av_fusion
-from tests.test_av_fusion import _rec
 
 
 @pytest.fixture
