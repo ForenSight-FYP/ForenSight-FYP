@@ -17,6 +17,18 @@ def _csv(path, rows):
         w.writerows(rows)
 
 
+class LocalFS:
+    """The two methods of huggingface_hub.HfFileSystem the code uses, on local files."""
+
+    def ls(self, root, detail=False):
+        from pathlib import Path
+
+        return sorted(str(p) for p in Path(root).iterdir())
+
+    def open(self, path, mode="rb", block_size=None):
+        return open(path, mode)
+
+
 def _dataset(tmp_path, n=8):
     """A tiny DeepSpeak look-alike: 2 identities per split, 2 zips, real + 3 kinds of fake."""
     meta = tmp_path / "meta"
@@ -70,10 +82,8 @@ def test_file_column_found_by_content():
 
 
 def test_index_and_attach(tmp_path):
-    import fsspec
-
     meta, zips = _dataset(tmp_path)
-    fs = fsspec.filesystem("file")
+    fs = LocalFS()
     rows = ds.index_zips(fs, ds.list_zips(fs, str(zips)), meta / ds.ZIP_INDEX, workers=2)
     assert len(rows) == 40 and {r["zip"] for r in rows} == {"deepspeak-v2-0.zip", "deepspeak-v2-1.zip"}
     again = ds.index_zips(fs, ds.list_zips(fs, str(zips)), meta / ds.ZIP_INDEX)  # resumes: nothing new
@@ -111,10 +121,8 @@ def test_budget_shrinks_every_group(tmp_path):
 
 
 def test_prepare_restore_and_score_manifest(tmp_path):
-    import fsspec
-
     meta, zips = _dataset(tmp_path, n=12)
-    fs = fsspec.filesystem("file")
+    fs = LocalFS()
     ds.index_zips(fs, ds.list_zips(fs, str(zips)), meta / ds.ZIP_INDEX)
     out, work = tmp_path / "drive", tmp_path / "work"
     kw = {"n_real": 3, "per_group": 2, "split": "test", "max_gb": 1.0, "seed": 0}
