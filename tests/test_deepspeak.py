@@ -29,6 +29,28 @@ class LocalFS:
         return open(path, mode)
 
 
+class CountingFS(LocalFS):
+    opens = 0
+
+    def open(self, path, mode="rb", block_size=None):
+        if str(path).endswith(".zip"):
+            CountingFS.opens = self.opens = self.opens + 1
+        return super().open(path, mode)
+
+
+class FlakyFS(LocalFS):
+    """The first zip handle breaks after it is opened, like a dropped HTTP connection."""
+
+    failed = False
+
+    def open(self, path, mode="rb", block_size=None):
+        f = super().open(path, mode)
+        if not self.failed and str(path).endswith(".zip"):
+            self.failed = True
+            f.close()
+        return f
+
+
 def _dataset(tmp_path, n=8):
     """A tiny DeepSpeak look-alike: 2 identities per split, 2 zips, real + 3 kinds of fake."""
     meta = tmp_path / "meta"
@@ -146,8 +168,42 @@ def test_prepare_restore_and_score_manifest(tmp_path):
         assert body.startswith("real/" if i.label == REAL else "fake/")
         assert (i.video_label == FAKE) == (i.label == FAKE)
         assert (i.audio_label == FAKE) == (i.category == "both_fake")
+    assert len(list((out / ds.KEEP).rglob("*.mp4"))) == s["n_subset"]  # every clip also kept on Drive
     # a second run reuses what is already on the local disk
     assert ds.fetch_clips(fs, str(zips), [], work / "clips", work / "raw") == 0
+
+
+def test_restarted_runtime_takes_finished_clips_back_from_drive(tmp_path):
+    meta, zips = _dataset(tmp_path, n=12)
+    fs = CountingFS()
+    ds.index_zips(fs, ds.list_zips(fs, str(zips)), meta / ds.ZIP_INDEX)
+    found, _ = ds.attach_index(ds.load_meta(meta), ds.read_rows(meta / ds.ZIP_INDEX))
+    chosen = ds.select(found, n_real=3, per_group=2)
+    keep, raw = tmp_path / "drive" / ds.KEEP, tmp_path / "raw"
+    first_half = chosen[: len(chosen) // 2]
+    ds.fetch_clips(fs, str(zips), first_half, tmp_path / "local1", raw, keep_dir=keep, do_transcode=False)
+    # the runtime restarts: local disk is empty, Drive still has the first half
+    fs.opens = 0
+    n = ds.fetch_clips(fs, str(zips), chosen, tmp_path / "local2", raw, keep_dir=keep, do_transcode=False)
+    assert n == len(chosen) - len(first_half)
+    assert fs.opens <= 2  # each zip opened once, not once per clip
+    names = ds.out_names(chosen)
+    assert all((tmp_path / "local2" / names[c]).exists() for c in chosen)
+    assert not list(keep.rglob("*.part.mp4"))
+
+
+def test_a_dropped_connection_is_retried(tmp_path):
+    meta, zips = _dataset(tmp_path, n=4)
+    fs = FlakyFS()
+    ds.index_zips(LocalFS(), ds.list_zips(fs, str(zips)), meta / ds.ZIP_INDEX)
+    found, _ = ds.attach_index(ds.load_meta(meta), ds.read_rows(meta / ds.ZIP_INDEX))
+    chosen = ds.select(found, n_real=1, per_group=1, split="any")
+    ds.time.sleep, sleep = (lambda s: None), ds.time.sleep
+    try:
+        n = ds.fetch_clips(fs, str(zips), chosen, tmp_path / "local", tmp_path / "raw", do_transcode=False)
+    finally:
+        ds.time.sleep = sleep
+    assert n == len(chosen) and fs.failed
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
