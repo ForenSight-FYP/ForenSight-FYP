@@ -12,6 +12,7 @@ licence-restricted; `.gitignore` already blocks common media formats).
 | ASVspoof 2021 DF | Audio cross-test | Automated in notebook section 2d: keys from asvspoof.org (DF-keys-full.tar.gz) + eval audio from Zenodo record 4835108 (4 parts, ~8.6 GB each, 34.5 GB total). By default only part00 is used; results are reported as a part00 subset. | Automated (part00) |
 | FakeAVCeleb | (dropped) | Requested; the owners never replied, so LAV-DF replaced it (Dec 2026) | Dropped |
 | LAV-DF | Audio-visual: fusion (dev), SyncNet real-only fit (train), final test | Accept the terms on Hugging Face (ControlNet/LAV-DF), put a Read token in Colab Secrets as `HF_TOKEN`, run notebook 5a. Only a balanced subset (about 4,200 clips) is kept in Drive at `datasets/lavdf_subset/`; the 25.6 GB tar stays on the Colab disk. Everyone using it must agree to the terms (CC BY-NC). | Access granted 3 Dec; automated (5a) |
+| DeepSpeak v2 | Second unseen test set (face swap, lip sync, avatar, AI voices); never trained on | Request on Hugging Face (faridlab/deepspeak_v2), then the same `HF_TOKEN` as LAV-DF (from the account that was granted access). Notebook 7a lists the zips and prints a plan; 7b downloads only the chosen clips (byte ranges of the 25 zips, 134 GB in all), re-encodes them all the same way and keeps under 1,000 clips in Drive at `datasets/deepspeak_v2/`. Research and non-commercial use only; cite the DeepSpeak paper. | Access granted 14 Dec; automated (7a, 7b) |
 
 ## Storage plan
 
