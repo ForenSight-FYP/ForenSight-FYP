@@ -110,6 +110,14 @@ def test_select_balances_groups_rotates_engines_and_drops_no_speech(tmp_path):
     assert sorted(c.engine for c in pick) == ["a", "a", "b", "b"]  # small engine not crowded out
 
 
+def test_face_swap_variants_take_turns():
+    clips = [ds.DsClip(f"s{i}.mp4", "fake", "face-swap", "facefusion", "real", "", "test", variant=v)
+             for i, v in enumerate(["simswap"] * 20 + ["inswapper"] * 3)]
+    pick = ds.select(clips, n_real=0, per_group=6)
+    assert sorted(c.variant for c in pick) == ["inswapper"] * 3 + ["simswap"] * 3
+    assert pick[0].generator in {"facefusion/simswap", "facefusion/inswapper"}
+
+
 def test_budget_shrinks_every_group(tmp_path):
     clips = [ds.DsClip(f"{g}{i}.mp4", "real" if g == "r" else "fake", "real" if g == "r" else "face-swap",
                        "", "real", "", "test", member=f"{g}{i}.mp4", zip="z", bytes=100)
