@@ -220,3 +220,19 @@ def test_transcode_caps_length_and_height(tmp_path):
                        capture_output=True, text=True, check=True)
     w, h, rate = r.stdout.strip().split(",")
     assert (int(w), int(h), rate) == (640, 480, "25/1")
+
+
+def test_calibration_set_of_train_split_real_clips(tmp_path):
+    meta, zips = _dataset(tmp_path, n=12)
+    fs = LocalFS()
+    ds.index_zips(fs, ds.list_zips(fs, str(zips)), meta / ds.ZIP_INDEX)
+    kw = {"n_real": 4, "per_group": 0, "split": "train", "max_gb": 1.0, "seed": 0}
+    with pytest.raises(ValueError, match="calib"):
+        ds.prepare(fs, str(zips), meta, tmp_path / "x", tmp_path / "wx", do_transcode=False, **kw)
+    s = ds.prepare(fs, str(zips), meta, tmp_path / "drive", tmp_path / "work", do_transcode=False, name="calib", **kw)
+    assert s["n_subset"] == 4 and s["categories"] == {"real": 4}
+    items = lavdf.read_manifest(tmp_path / "work" / "clips" / lavdf.MANIFEST)
+    assert {i.split for i in items} == {"calib"} and all(i.file.startswith("calib/") for i in items)
+    test_ids = {c.source for c in ds.select(ds.load_meta(meta), n_real=99, per_group=99)}
+    rows = list(csv.DictReader(open(tmp_path / "drive" / ds.DETAILS)))
+    assert not {r["source"] for r in rows} & test_ids  # different people from the test subset

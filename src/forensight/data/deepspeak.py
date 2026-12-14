@@ -325,25 +325,25 @@ def duration_s(path: Path) -> float:
         return 0.0
 
 
-def out_names(chosen: list[DsClip]) -> dict[DsClip, str]:
-    """Short unique names inside the subset, e.g. ``test/<stem>.mp4``."""
+def out_names(chosen: list[DsClip], name: str = "test") -> dict[DsClip, str]:
+    """Short unique names inside the subset, e.g. ``test/<stem>.mp4`` (``name`` = its split name)."""
     names, used = {}, Counter()
     for c in chosen:
         stem = PurePosixPath(c.member or c.source).stem
         used[stem] += 1
-        names[c] = f"test/{stem}{'' if used[stem] == 1 else f'_{used[stem]}'}.mp4"
+        names[c] = f"{name}/{stem}{'' if used[stem] == 1 else f'_{used[stem]}'}.mp4"
     return names
 
 
 def fetch_clips(fs, zip_root: str, chosen: list[DsClip], dest: Path, raw_dir: Path, *,
                 keep_dir: Path | None = None, do_transcode: bool = True, max_seconds: float = 20.0,
-                max_height: int = 720, workers: int = 3, tries: int = 3) -> int:
+                max_height: int = 720, workers: int = 3, tries: int = 3, name: str = "test") -> int:
     """Download only the chosen members (byte ranges), re-encode, keep the result.
 
     ``dest`` is on the fast local disk, which Colab wipes when the runtime restarts, so every
     finished clip is also copied to ``keep_dir`` (Drive). A re-run takes finished clips back from
     there and only downloads the rest."""
-    names = out_names(chosen)
+    names = out_names(chosen, name)
     by_zip: dict[str, list[DsClip]] = {}
     restored = 0
     for c in chosen:
@@ -426,16 +426,16 @@ def fetch_clips(fs, zip_root: str, chosen: list[DsClip], dest: Path, raw_dir: Pa
     return total
 
 
-def to_items(chosen: list[DsClip], dest: Path) -> list[LavdfItem]:
-    names = out_names(chosen)
-    return [LavdfItem(file=names[c], split="test", label=REAL if c.type == "real" else FAKE,
+def to_items(chosen: list[DsClip], dest: Path, name: str = "test") -> list[LavdfItem]:
+    names = out_names(chosen, name)
+    return [LavdfItem(file=names[c], split=name, label=REAL if c.type == "real" else FAKE,
                       video_label=REAL if c.type == "real" else FAKE,
                       audio_label=FAKE if c.audio_fake else REAL, category=c.category,
                       duration=duration_s(dest / names[c])) for c in chosen]
 
 
-def write_details(chosen: list[DsClip], path: Path) -> None:
-    names = out_names(chosen)
+def write_details(chosen: list[DsClip], path: Path, name: str = "test") -> None:
+    names = out_names(chosen, name)
     rows = [{"file": names[c], "group": c.group, "kind": c.kind, "engine": c.engine, "variant": c.variant,
              "voice": c.audio,
              "script": c.script, "category": c.category, "source": c.source, "zip": c.zip,
@@ -498,20 +498,25 @@ def plan(meta_dir: Path, *, n_real: int, per_group: int, split: str, max_gb: flo
 
 def prepare(fs, zip_root: str, meta_dir: Path, out_dir: Path, work_dir: Path, *, dry_run: bool = False,
             do_transcode: bool = True, max_seconds: float = 20.0, max_height: int = 720, workers: int = 3,
-            **plan_kw) -> dict | None:
+            name: str = "test", **plan_kw) -> dict | None:
+    """``name``: the split name written into the manifest and file paths. "test" for the test
+    subset; "calib" for real clips from DeepSpeak's *train* identities used to calibrate (scored
+    with all three modules, unlike LAV-DF's "train" split, which only gets lip-sync)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     chosen = plan(meta_dir, **plan_kw)
-    write_details(chosen, out_dir / PLAN)
+    if plan_kw.get("split") == "train" and name == "test":
+        raise ValueError("clips from DeepSpeak's train identities must not be named 'test'; use --name calib")
+    write_details(chosen, out_dir / PLAN, name)
     if dry_run or not chosen:
         print(f"Dry run: nothing downloaded. The plan is in {out_dir / PLAN}")
         return None
     clips_dir = work_dir / "clips"
     fetch_clips(fs, zip_root, chosen, clips_dir, work_dir / "raw", keep_dir=out_dir / KEEP,
                 do_transcode=do_transcode,
-                max_seconds=max_seconds, max_height=max_height, workers=workers)
-    items = to_items(chosen, clips_dir)
+                max_seconds=max_seconds, max_height=max_height, workers=workers, name=name)
+    items = to_items(chosen, clips_dir, name)
     write_manifest(items, clips_dir / MANIFEST)
-    write_details(chosen, clips_dir / DETAILS)
+    write_details(chosen, clips_dir / DETAILS, name)
     local_archive = work_dir / ARCHIVE
     with tarfile.open(local_archive, "w") as tf:  # mp4 is already compressed
         tf.add(clips_dir, arcname=".")
@@ -537,7 +542,8 @@ def main(argv=None) -> None:
     b.add_argument("--work", default="/content/deepspeak_work")
     b.add_argument("--real", type=int, default=240, help="real clips")
     b.add_argument("--per-group", type=int, default=120, help="clips per kind of fake x real/AI voice")
-    b.add_argument("--split", default="test", help="'test' (official test identities) or 'any'")
+    b.add_argument("--split", default="test", help="DeepSpeak split to take clips from: test, train or any")
+    b.add_argument("--name", default="test", help="split name in the manifest ('calib' for train-split real clips)")
     b.add_argument("--max-gb", type=float, default=15.0, help="most to download (before re-encoding)")
     b.add_argument("--max-seconds", type=float, default=20.0)
     b.add_argument("--max-height", type=int, default=720)
@@ -578,7 +584,7 @@ def main(argv=None) -> None:
         raise SystemExit("run `inspect` first (7a)")
     s = prepare(fs, ZIP_ROOT, meta, Path(args.out), Path(args.work), dry_run=args.dry_run,
                 do_transcode=not args.keep_original, max_seconds=args.max_seconds, max_height=args.max_height,
-                workers=args.workers, n_real=args.real, per_group=args.per_group, split=args.split,
+                workers=args.workers, name=args.name, n_real=args.real, per_group=args.per_group, split=args.split,
                 max_gb=args.max_gb, seed=args.seed, drop_no_speech=not args.keep_no_speech)
     if s:
         print(json.dumps(s, indent=2))
