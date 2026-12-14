@@ -19,7 +19,8 @@ Two steps (notebook Section 7):
              (how many clips of each kind, how many GB to download) without downloading.
 ``prepare``  downloads only the chosen clips, re-encodes every one of them the same way
              (first ``--max-seconds`` seconds, at most ``--max-height`` pixels high, H.264 +
-             AAC), and saves ``deepspeak_subset.tar`` + ``manifest.csv`` to Drive.
+             AAC), and saves ``deepspeak_subset.tar`` + ``manifest.csv`` to Drive. Each finished
+             clip is also kept in Drive (``clips/``), so a restarted runtime does not start over.
 
 Why re-encode: the dataset card warns that real and fake files may differ in how they were
 encoded, which a detector can learn instead of the fake itself (the likely reason the video
@@ -41,6 +42,7 @@ import random
 import shutil
 import subprocess
 import tarfile
+import time
 import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -56,6 +58,7 @@ META_FILES = ("annotations-real.csv", "annotations-fake.csv", "annotations-split
 ARCHIVE = "deepspeak_subset.tar"
 DETAILS = "details.csv"
 PLAN = "plan.csv"
+KEEP = "clips"  # finished clips on Drive, so a restarted runtime does not start over
 ZIP_INDEX = "zip_index.csv"
 RESTORE_HINT = "Run 7b again (it redoes the DeepSpeak subset when the Drive copy is incomplete)."
 
@@ -333,39 +336,89 @@ def out_names(chosen: list[DsClip]) -> dict[DsClip, str]:
 
 
 def fetch_clips(fs, zip_root: str, chosen: list[DsClip], dest: Path, raw_dir: Path, *,
-                do_transcode: bool = True, max_seconds: float = 20.0, max_height: int = 720,
-                workers: int = 3) -> int:
-    """Download only the chosen members (byte ranges), re-encode, keep the result. Resumable."""
+                keep_dir: Path | None = None, do_transcode: bool = True, max_seconds: float = 20.0,
+                max_height: int = 720, workers: int = 3, tries: int = 3) -> int:
+    """Download only the chosen members (byte ranges), re-encode, keep the result.
+
+    ``dest`` is on the fast local disk, which Colab wipes when the runtime restarts, so every
+    finished clip is also copied to ``keep_dir`` (Drive). A re-run takes finished clips back from
+    there and only downloads the rest."""
     names = out_names(chosen)
     by_zip: dict[str, list[DsClip]] = {}
+    restored = 0
     for c in chosen:
-        if not (dest / names[c]).exists():
+        out = dest / names[c]
+        if out.exists():
+            continue
+        kept = keep_dir / names[c] if keep_dir else None
+        if kept is not None and kept.exists():
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(kept, out)
+            restored += 1
+        else:
             by_zip.setdefault(c.zip, []).append(c)
     left = sum(len(v) for v in by_zip.values())
-    print(f"{len(chosen) - left} clips already done, {left} to download", flush=True)
-    done = [0]
+    print(f"{len(chosen) - left} clips already done ({restored} taken back from Drive), {left} to download",
+          flush=True)
+    done, t0 = [0], time.time()
+
+    def one_clip(zf: zipfile.ZipFile, z: str, c: DsClip) -> None:
+        out = dest / names[c]
+        raw = raw_dir / z / PurePosixPath(c.member).name
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(c.member) as s, open(raw, "wb") as d:
+            shutil.copyfileobj(s, d, 1 << 20)
+        tmp = out.with_name(out.stem + ".part.mp4")
+        if do_transcode:
+            transcode(raw, tmp, max_seconds, max_height)
+        else:
+            shutil.copy2(raw, tmp)
+        raw.unlink()
+        if keep_dir is not None:  # Drive first: a clip counts as done only once it is safe there
+            kept = keep_dir / names[c]
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            part = kept.with_name(kept.stem + ".part.mp4")
+            shutil.copy2(tmp, part)
+            part.replace(kept)
+        tmp.replace(out)
 
     def one_zip(z: str) -> int:
-        n = 0
-        with fs.open(f"{zip_root}/{z}", "rb", block_size=8 << 20) as f, zipfile.ZipFile(f) as zf:
+        n, f, zf = 0, None, None
+
+        def close():
+            for h in (zf, f):
+                try:
+                    if h is not None:
+                        h.close()
+                except Exception:
+                    pass
+
+        try:
             for c in by_zip[z]:
-                out = dest / names[c]
-                raw = raw_dir / z / PurePosixPath(c.member).name
-                raw.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(c.member) as s, open(raw, "wb") as d:
-                    shutil.copyfileobj(s, d, 1 << 20)
-                if do_transcode:
-                    tmp = out.with_name(out.stem + ".part.mp4")
-                    transcode(raw, tmp, max_seconds, max_height)
-                    tmp.replace(out)
-                else:
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(raw, out)
-                raw.unlink()
+                for attempt in range(1, tries + 1):
+                    try:
+                        if zf is None:  # (re)open: a dropped connection leaves the old handle broken
+                            f = fs.open(f"{zip_root}/{z}", "rb", block_size=8 << 20)
+                            zf = zipfile.ZipFile(f)
+                        one_clip(zf, z, c)
+                        break
+                    except Exception as e:
+                        close()
+                        f = zf = None
+                        if attempt == tries:
+                            raise
+                        print(f"  retrying {names[c]} ({type(e).__name__}: {e})", flush=True)
+                        time.sleep(5 * attempt)
                 n += 1
                 done[0] += 1
-                if done[0] % 25 == 0:
-                    print(f"  {done[0]}/{left} clips", flush=True)
+                k = done[0]
+                if k % 10 == 0 or k == left:
+                    rate = (time.time() - t0) / k
+                    print(f"  {k}/{left} clips  {rate:.1f} s/clip  about {rate * (left - k) / 60:.0f} min left",
+                          flush=True)
+        finally:
+            close()
         return n
 
     with ThreadPoolExecutor(workers) as ex:
@@ -453,7 +506,8 @@ def prepare(fs, zip_root: str, meta_dir: Path, out_dir: Path, work_dir: Path, *,
         print(f"Dry run: nothing downloaded. The plan is in {out_dir / PLAN}")
         return None
     clips_dir = work_dir / "clips"
-    fetch_clips(fs, zip_root, chosen, clips_dir, work_dir / "raw", do_transcode=do_transcode,
+    fetch_clips(fs, zip_root, chosen, clips_dir, work_dir / "raw", keep_dir=out_dir / KEEP,
+                do_transcode=do_transcode,
                 max_seconds=max_seconds, max_height=max_height, workers=workers)
     items = to_items(chosen, clips_dir)
     write_manifest(items, clips_dir / MANIFEST)
