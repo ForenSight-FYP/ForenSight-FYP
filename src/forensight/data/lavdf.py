@@ -270,14 +270,17 @@ def check_archive(archive: str | Path, full: bool = True) -> str | None:
     return None
 
 
-def restore(archive: str | Path, dest: str | Path = "/content/lavdf_subset") -> list[LavdfItem]:
-    """Unpack the subset archive from Drive to the fast local disk (skips if already fully done)."""
+def restore(archive: str | Path, dest: str | Path = "/content/lavdf_subset",
+            hint: str = "Run 5a again (it redoes the LAV-DF subset when the Drive copy is incomplete).",
+            ) -> list[LavdfItem]:
+    """Unpack a subset archive from Drive to the fast local disk (skips if already fully done).
+
+    Also used for the DeepSpeak subset, which is stored in the same layout."""
     dest = Path(dest)
     if not (dest / _DONE).exists():
         problem = check_archive(archive)
         if problem:
-            raise RuntimeError(f"LAV-DF subset archive is not usable: {problem}. Run 5a again "
-                               "(it redoes the subset when the Drive copy is incomplete).")
+            raise RuntimeError(f"Subset archive is not usable: {problem}. {hint}")
         if dest.exists():  # leftovers from an interrupted restore
             shutil.rmtree(dest)
         dest.mkdir(parents=True)
