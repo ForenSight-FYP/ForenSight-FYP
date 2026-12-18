@@ -177,7 +177,8 @@ def to_markdown(r: dict) -> str:
     L += ["", f"Average video score (mean of frames): real {f(r['average_score_real'])}, "
               f"fake {f(r['average_score_fake'])}.", ""]
     if r["no_face_or_error"]:
-        L += ["Not scored: " + ", ".join(r["no_face_or_error"][:20]) + (" ..." if len(r["no_face_or_error"]) > 20 else ""), ""]
+        missing = r["no_face_or_error"]
+        L += ["Not scored: " + ", ".join(missing[:20]) + (" ..." if len(missing) > 20 else ""), ""]
     return "\n".join(L)
 
 
