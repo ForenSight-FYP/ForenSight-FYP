@@ -101,27 +101,68 @@ def load_sbi(weights: str | Path, device):
     return model.to(device).eval()
 
 
-def score_videos(model, device, cropper, root: Path, items, out_jsonl: Path, num_frames: int = 32,
-                 batch_size: int = 16, log=print) -> None:
-    import cv2
+class SbiScorer:
+    """SBI fake scores for given frames, with our 1.3x square crop and with SBI's own crop.
+    The largest face per frame (as in all ForenSight scoring) is used."""
+
+    def __init__(self, model, device, cropper, batch_size: int = 16):
+        self.model, self.device, self.cropper, self.batch_size = model, device, cropper, batch_size
+
+    def _run(self, batch):
+        import torch
+
+        out = []
+        with torch.no_grad():
+            for i in range(0, len(batch), self.batch_size):
+                x = torch.from_numpy(np.stack(batch[i:i + self.batch_size])).to(self.device)
+                out.append(self.model(x).float().softmax(1)[:, 1].cpu().numpy())
+        return np.round(np.concatenate(out), 4).tolist() if out else []
+
+    def score_frames(self, frames) -> dict:
+        """``frames``: [(frame_index, BGR frame)]. Returns frame indices with a face and both
+        score lists."""
+        import cv2
+
+        from forensight.data.video_preprocess import expand_box
+
+        ours, own, idxs = [], [], []
+        for idx, fr in frames:
+            box = self.cropper.detect(fr)
+            if box is None:
+                continue
+            h, w = fr.shape[:2]
+            a = expand_box(*box, self.cropper.scale, w, h)
+            b = sbi_crop_box(*box, w, h)
+            if a[2] <= a[0] or a[3] <= a[1] or b[2] <= b[0] or b[3] <= b[1]:
+                continue
+            ours.append(sbi_input(cv2.resize(fr[a[1]:a[3], a[0]:a[2]], (IMAGE_SIZE, IMAGE_SIZE),
+                                             interpolation=cv2.INTER_AREA)))
+            own.append(sbi_input(cv2.resize(fr[b[1]:b[3], b[0]:b[2]], (IMAGE_SIZE, IMAGE_SIZE))))
+            idxs.append(int(idx))
+        return {"frames": idxs, "sbi_our_crop": self._run(ours), "sbi_own_crop": self._run(own)}
+
+
+def make_scorer(weights: str | Path) -> SbiScorer:
     import torch
 
-    from forensight.data.video_preprocess import expand_box, read_frames
+    from forensight.data.video_preprocess import FaceCropper
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"[sbi] device {device}")
+    cropper = FaceCropper()  # same detector and 1.3x scale as every other ForenSight run
+    print(f"[sbi] face detector: {cropper.backend}")
+    return SbiScorer(load_sbi(weights, device), device, cropper)
+
+
+def score_videos(scorer: SbiScorer, root: Path, items, out_jsonl: Path, num_frames: int = 32,
+                 log=print) -> None:
+    from forensight.data.video_preprocess import read_frames
 
     done = _load_done(out_jsonl)
     todo = [it for it in items if it.rel not in done]
     log(f"[sbi] {len(done)} done, {len(todo)} to score")
     t0, errors = time.time(), 0
     tmp = Path(tempfile.mkdtemp(prefix="sbi_"))
-
-    def run(batch):
-        out = []
-        with torch.no_grad():
-            for i in range(0, len(batch), batch_size):
-                x = torch.from_numpy(np.stack(batch[i:i + batch_size])).to(device)
-                out.append(model(x).float().softmax(1)[:, 1].cpu().numpy())
-        return np.round(np.concatenate(out), 4).tolist() if out else []
-
     with out_jsonl.open("a") as f:
         for k, it in enumerate(todo, 1):
             rec = {"file": it.rel, "label": it.label, "source": it.source, "frames": [],
@@ -131,21 +172,7 @@ def score_videos(model, device, cropper, root: Path, items, out_jsonl: Path, num
                 shutil.copyfile(root / it.rel, local)
                 frames = read_frames(local, num_frames)
                 local.unlink(missing_ok=True)
-                ours, own = [], []
-                for idx, fr in frames:
-                    box = cropper.detect(fr)
-                    if box is None:
-                        continue
-                    h, w = fr.shape[:2]
-                    a = expand_box(*box, cropper.scale, w, h)
-                    b = sbi_crop_box(*box, w, h)
-                    if a[2] <= a[0] or a[3] <= a[1] or b[2] <= b[0] or b[3] <= b[1]:
-                        continue
-                    ours.append(sbi_input(cv2.resize(fr[a[1]:a[3], a[0]:a[2]], (IMAGE_SIZE, IMAGE_SIZE),
-                                                     interpolation=cv2.INTER_AREA)))
-                    own.append(sbi_input(cv2.resize(fr[b[1]:b[3], b[0]:b[2]], (IMAGE_SIZE, IMAGE_SIZE))))
-                    rec["frames"].append(int(idx))
-                rec["sbi_our_crop"], rec["sbi_own_crop"] = run(ours), run(own)
+                rec.update(scorer.score_frames(frames))
             except Exception as e:
                 errors += 1
                 rec["error"] = f"{type(e).__name__}: {e}"
@@ -224,16 +251,7 @@ def main(argv=None) -> None:
     out.mkdir(parents=True, exist_ok=True)
     jsonl = out / "scores.jsonl"
     if not args.report_only:
-        import torch
-
-        from forensight.data.video_preprocess import FaceCropper
-
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        print(f"[sbi] device {device}")
-        model = load_sbi(args.sbi_weights, device)
-        cropper = FaceCropper()  # same detector and 1.3x scale as 8a
-        print(f"[sbi] face detector: {cropper.backend}")
-        score_videos(model, device, cropper, root, items, jsonl, args.num_frames)
+        score_videos(make_scorer(args.sbi_weights), root, items, jsonl, args.num_frames)
     sbi = _load_done(jsonl)
     res = summarise(sbi, v2, [it.rel for it in items])
     res["sbi_weights"] = args.sbi_weights
