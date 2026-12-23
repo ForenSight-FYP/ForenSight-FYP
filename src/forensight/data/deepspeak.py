@@ -462,7 +462,7 @@ def load_meta(meta_dir: Path) -> list[DsClip]:
 
 
 def describe(meta_dir: Path) -> None:
-    """Print what the annotation files look like (paste this to Claude)."""
+    """Print what the annotation files look like."""
     for name in META_FILES[:3]:
         rows = read_rows(meta_dir / name)
         print(f"\n== {name}: {len(rows)} rows, columns: {list(rows[0]) if rows else []}")
