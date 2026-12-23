@@ -28,9 +28,10 @@ dl = [
   "mediapipe>=0.10",
   "python_speech_features>=0.6",  # MFCC exactly as SyncNet's official code
   "efficientnet_pytorch>=0.7",  # only for the published SBI weights (sbi_compare)
+  "praat-parselmouth>=0.4.3",  # pitch (explanation_ranges)
 ]
 app = ["flask>=3.0"]
-dev = ["pytest>=7.4", "ruff>=0.4"]
+dev = ["pytest>=7.4", "ruff>=0.4", "praat-parselmouth>=0.4.3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

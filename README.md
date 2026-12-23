@@ -55,6 +55,7 @@ Everything that needs a GPU or the datasets runs from [`notebooks/colab_quicksta
 | 7 | DeepSpeak v2: build the test subset, score it, re-set "normal" on real clips (7e to 7g) | CPU and T4 |
 | 8 | Celeb-DF baseline, SBI comparison, SBI re-test on DeepSpeak and FF++ | T4 |
 | 9 | Precision, recall, F1 and confusion matrices from the existing scores | CPU |
+| 10 | Explanation page: the normal range in real clips, and whether fakes fall outside it | CPU |
 
 Local development and tests (CPU, no datasets needed):
 
